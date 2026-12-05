@@ -1,0 +1,30 @@
+# Node.js / TypeScript
+node_modules/
+dist/
+coverage/
+.vitest/
+.npm-cache/
+.env
+.env.*
+!.env.example
+.runtime/
+
+# Python / Java / IDE / OS build & runtime artifact guardrails
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+*.class
+**/bin/main/
+**/bin/test/
+**/bin/default/
+.gradle/
+**/build/
+**/target/
+.classpath
+.project
+.settings/
+.DS_Store
