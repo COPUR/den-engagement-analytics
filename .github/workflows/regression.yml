@@ -49,11 +49,11 @@ jobs:
       - name: Run full @den acceptance suite for cumulative report (v0.1..v0.3)
         run: npm run test:bdd || true
 
-      - name: Compute MVP shippability score
+      - name: Compute MVP shippability score (--by-phase)
         run: |
           npm run test:bdd:score
           {
-            echo "### DEN Acceptance & Shippability Score"
+            echo "### DEN Acceptance & Shippability Score (Gherkin v1.1 + TOGAF ADM Iteration 1)"
             echo ""
             cat reports/score.md
           } >> "$GITHUB_STEP_SUMMARY"

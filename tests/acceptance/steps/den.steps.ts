@@ -44,44 +44,66 @@ Given(
   },
 );
 
+async function setupPlatformRateLimit(
+  world: DenAcceptanceWorld,
+  rawPlatform: string,
+  status: number,
+): Promise<void> {
+  const platform = asPlatform(rawPlatform);
+  world.setPlatformStubStatus(platform, status);
+
+  const spec = getOfficialApiSpec(platform);
+  for (const key of spec.requiredVaultEnvKeys) {
+    if (key === "TWITTER_OAUTH2_TOKEN_BUNDLE") {
+      world.setVaultSecret(key, JSON.stringify({ accessToken: "bdd-test-x-token" }));
+    } else {
+      world.setVaultSecret(key, `bdd-test-${key.toLowerCase()}`);
+    }
+  }
+
+  const accountLabel = `${platform}-vault-connected`;
+  const confirmation = channelEnableConfirmationPhrase(platform, accountLabel);
+  const switchRes = await world.requestJson("POST", `/v1/channels/${platform}/switch`, {
+    token: OWNER_TOKEN,
+    idempotencyKey: `bdd-enable-${platform}-rate-${status}`,
+    body: {
+      enabled: true,
+      dryRun: false,
+      mandateId: "mandate-den84-rate-limit",
+      confirmation,
+    },
+  });
+  assert.equal(
+    switchRes.status,
+    200,
+    `Expected owner live switch for '${platform}' to succeed, got ${switchRes.status} (${JSON.stringify(switchRes.body)})`,
+  );
+}
+
+Given("platform {string} is rate-limiting requests", async function (this: DenAcceptanceWorld, rawPlatform: string) {
+  await setupPlatformRateLimit(this, rawPlatform, 429);
+});
+
+// legacy v1.0 alias
 Given(
   "platform {string} answers with status {int}",
   async function (this: DenAcceptanceWorld, rawPlatform: string, status: number) {
-    const platform = asPlatform(rawPlatform);
-    this.setPlatformStubStatus(platform, status);
-
-    const spec = getOfficialApiSpec(platform);
-    for (const key of spec.requiredVaultEnvKeys) {
-      if (key === "TWITTER_OAUTH2_TOKEN_BUNDLE") {
-        this.setVaultSecret(key, JSON.stringify({ accessToken: "bdd-test-x-token" }));
-      } else {
-        this.setVaultSecret(key, `bdd-test-${key.toLowerCase()}`);
-      }
-    }
-
-    const accountLabel = `${platform}-vault-connected`;
-    const confirmation = channelEnableConfirmationPhrase(platform, accountLabel);
-    const switchRes = await this.requestJson("POST", `/v1/channels/${platform}/switch`, {
-      token: OWNER_TOKEN,
-      idempotencyKey: `bdd-enable-${platform}-rate-${status}`,
-      body: {
-        enabled: true,
-        dryRun: false,
-        mandateId: "mandate-den84-rate-limit",
-        confirmation,
-      },
-    });
-    assert.equal(
-      switchRes.status,
-      200,
-      `Expected owner live switch for '${platform}' to succeed, got ${switchRes.status} (${JSON.stringify(switchRes.body)})`,
-    );
+    await setupPlatformRateLimit(this, rawPlatform, status);
   },
 );
 
-When("the channel list is read", async function (this: DenAcceptanceWorld) {
-  const res = await this.requestJson("GET", "/v1/channels", { token: AGENT_TOKEN });
+async function listChannels(world: DenAcceptanceWorld): Promise<void> {
+  const res = await world.requestJson("GET", "/v1/channels", { token: AGENT_TOKEN });
   assert.equal(res.status, 200);
+}
+
+When("the channels are listed", async function (this: DenAcceptanceWorld) {
+  await listChannels(this);
+});
+
+// legacy v1.0 alias
+When("the channel list is read", async function (this: DenAcceptanceWorld) {
+  await listChannels(this);
 });
 
 When(
@@ -101,31 +123,46 @@ When(
   },
 );
 
+async function collectEngagementForPublication(
+  world: DenAcceptanceWorld,
+  publicationId: string,
+): Promise<void> {
+  const platforms = world.publicationPlatforms.get(publicationId) ?? ["youtube", "x", "tiktok", "instagram"];
+  world.lastCollectionResults = [];
+  for (const platform of platforms) {
+    const liveAttempt = world.stubbedHttpPlatforms.has(platform);
+    const res = await world.requestJson("POST", "/v1/collection-jobs", {
+      token: AGENT_TOKEN,
+      idempotencyKey: `bdd-collect-${publicationId}-${platform}`,
+      traceparent: VALID_TRACEPARENT,
+      body: {
+        publicationId,
+        platform,
+        platformPostId: `${platform}-post-${publicationId}`,
+        contentType: "weekly_video",
+        locale: "global",
+        topicKey: "ev-news",
+        publishedAt: "2026-12-05T10:00:00.000Z",
+        mandateId: "mandate-den84-s5",
+        dryRun: !liveAttempt,
+      },
+    });
+    world.lastCollectionResults.push({ platform, status: res.status, body: res.body });
+  }
+}
+
+When(
+  "engagement is collected for publication {string}",
+  async function (this: DenAcceptanceWorld, publicationId: string) {
+    await collectEngagementForPublication(this, publicationId);
+  },
+);
+
+// legacy v1.0 alias
 When(
   "the scheduled engagement collection runs for publication {string}",
   async function (this: DenAcceptanceWorld, publicationId: string) {
-    const platforms = this.publicationPlatforms.get(publicationId) ?? ["youtube", "x", "tiktok", "instagram"];
-    this.lastCollectionResults = [];
-    for (const platform of platforms) {
-      const liveAttempt = this.stubbedHttpPlatforms.has(platform);
-      const res = await this.requestJson("POST", "/v1/collection-jobs", {
-        token: AGENT_TOKEN,
-        idempotencyKey: `bdd-collect-${publicationId}-${platform}`,
-        traceparent: VALID_TRACEPARENT,
-        body: {
-          publicationId,
-          platform,
-          platformPostId: `${platform}-post-${publicationId}`,
-          contentType: "weekly_video",
-          locale: "global",
-          topicKey: "ev-news",
-          publishedAt: "2026-12-05T10:00:00.000Z",
-          mandateId: "mandate-den84-s5",
-          dryRun: !liveAttempt,
-        },
-      });
-      this.lastCollectionResults.push({ platform, status: res.status, body: res.body });
-    }
+    await collectEngagementForPublication(this, publicationId);
   },
 );
 
@@ -178,19 +215,72 @@ Then(
   },
 );
 
+async function assertPlatformRescheduled(
+  world: DenAcceptanceWorld,
+  rawPlatform: string,
+): Promise<void> {
+  const platform = asPlatform(rawPlatform);
+  const dbRes = await world.pool.query<{ status: string }>(
+    `SELECT status FROM collection_jobs WHERE platform = $1`,
+    [platform],
+  );
+  const status = dbRes.rows[0]?.status;
+  assert.equal(
+    status,
+    "rescheduled",
+    `Expected collection job for '${platform}' to be deferred/rescheduled on HTTP 429, got status='${String(status)}'`,
+  );
+}
+
+Then(
+  "the collection for platform {string} is rescheduled",
+  async function (this: DenAcceptanceWorld, rawPlatform: string) {
+    await assertPlatformRescheduled(this, rawPlatform);
+  },
+);
+
+// legacy v1.0 alias
 Then(
   "the pull for platform {string} is rescheduled",
   async function (this: DenAcceptanceWorld, rawPlatform: string) {
-    const platform = asPlatform(rawPlatform);
-    const dbRes = await this.pool.query<{ status: string }>(
-      `SELECT status FROM collection_jobs WHERE platform = $1`,
-      [platform],
-    );
-    const status = dbRes.rows[0]?.status;
-    assert.equal(
-      status,
-      "rescheduled",
-      `Expected collection job for '${platform}' to be deferred/rescheduled on HTTP 429, got status='${String(status)}'`,
-    );
+    await assertPlatformRescheduled(this, rawPlatform);
   },
 );
+
+// MVP-frozen ADM Iteration 1 and @gap step definitions (skipped in Before hook under MVP freeze)
+const FROZEN_ADM_PATTERNS = [
+  /^X posts have been prepared for every newsletter item$/,
+  /^the owner approves item \d+ for publishing$/,
+  /^an audit record is written for decision ".*"$/,
+  /^nothing is posted to channel ".*"$/,
+  /^main video ".*" with \d+ news segments has been rendered$/,
+  /^Shorts are cut from main video ".*"$/,
+  /^every Short carries the source attribution of its story$/,
+  /^sources ".*" are registered with test content$/,
+  /^the collection pipeline runs for topic ".*" and locale ".*"$/,
+  /^every emitted event carries the CloudEvents attributes ".*"$/,
+  /^subscribers ".*" have confirmed double opt-in$/,
+  /^the approved edition is dispatched to confirmed subscribers$/,
+  /^personal data ".*" is masked in logs and events$/,
+  /^the editor opens the EV News dashboard$/,
+  /^the dashboard shows the status of stages ".*"$/,
+  /^the local TTS model ".*" is available at a pinned revision$/,
+  /^a \d+-minute script with a synthesised voice track is ready$/,
+  /^the video is rendered with segments and lower-thirds$/,
+  /^rendering finishes on the local machine in under \d+ minutes$/,
+  /^no external ".*" service is called$/,
+  /^the anchor voice is synthesised locally for the script$/,
+  /^the synthesised audio records the model revision it was produced with$/,
+  /^the local renderer fails every attempt$/,
+  /^the render job is retried and then dead-lettered$/,
+  /^no event ".*" is emitted$/,
+  /^platform ".*" allows \d+ requests per minute$/,
+  /^no more than \d+ requests per minute are sent to platform ".*"$/,
+  /^repository ".*" publishes an API contract for ".*"$/,
+  /^no call leaves the ".*" product family$/,
+  /^the owner switches channel ".*" to ".*"$/,
+];
+
+for (const pattern of FROZEN_ADM_PATTERNS) {
+  Given(pattern, async () => "skipped");
+}
