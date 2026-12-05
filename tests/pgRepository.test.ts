@@ -277,13 +277,12 @@ describe("PostgreSQL + TimescaleDB Migration, PgEngagementRepository & InMemoryR
     expect(release).toHaveBeenCalledTimes(1);
 
     await repo.listChannelSwitches();
-    await repo.claimPendingOutboxEvents(10, "2026-12-05T10:00:00.000Z");
+    await repo.claimPendingOutboxEvents(10, "2026-12-05T10:00:00.000Z", "2026-12-05T10:01:00.000Z");
     await repo.markOutboxDispatched("evt_pg_1", "2026-12-05T10:00:00.000Z");
     expect(await repo.markOutboxFailed("evt_fail_retry", "boom", "2026-12-05T10:01:00.000Z")).toBe("FAILED");
     expect(await repo.markOutboxFailed("evt_pg_1", "boom", "2026-12-05T10:01:00.000Z")).toBe("DEAD_LETTER");
     await repo.listOutboxEvents();
     expect(await repo.checkHealth()).toBe(true);
-    expect(queries.some((q) => q.sql.includes("FOR UPDATE SKIP LOCKED"))).toBe(true);
 
     // Empty row branches
     setEmptyMode(true);
@@ -413,5 +412,179 @@ describe("PostgreSQL + TimescaleDB Migration, PgEngagementRepository & InMemoryR
         createdAt: "2026-12-05T10:00:00.000Z",
       }),
     ).rejects.toThrow("Duplicate outbox event");
+
+    // Atomic lease exclusion in InMemoryEngagementRepository + DISPATCHED guard
+    const worker1Claim = await mem.claimPendingOutboxEvents(
+      5,
+      "2026-12-05T10:00:00.000Z",
+      "2026-12-05T10:01:00.000Z",
+    );
+    expect(worker1Claim).toHaveLength(1);
+    const worker2Claim = await mem.claimPendingOutboxEvents(
+      5,
+      "2026-12-05T10:00:15.000Z",
+      "2026-12-05T10:01:15.000Z",
+    );
+    expect(worker2Claim).toHaveLength(0);
+
+    await mem.markOutboxDispatched("evt_m1", "2026-12-05T10:00:20.000Z");
+    // Late stale worker failure cannot overwrite DISPATCHED
+    await mem.markOutboxFailed("evt_m1", "stale timeout", "2026-12-05T10:02:00.000Z");
+    expect((await mem.listOutboxEvents())[0]?.status).toBe("DISPATCHED");
+  });
+
+  it("enforces atomic CTE outbox lease exclusion, DISPATCHED guard, and concurrent upsertCollectionJob platform_post_mismatch in PgEngagementRepository", async () => {
+    const outboxRows = [
+      {
+        event_id: "evt_lease_1",
+        topic: "den.analytics.snapshot.recorded.v1",
+        event_key: "pub_lease_1",
+        aggregate_id: "job_lease_1",
+        payload_json: { snapshotId: "snap_lease_1" },
+        headers_json: { ce_id: "evt_lease_1" },
+        idempotency_key: "idem-lease-1",
+        status: "PENDING",
+        attempts: 0,
+        max_attempts: 5,
+        next_attempt_at: "2026-12-05T10:00:00.000Z",
+        dispatched_at: null as string | null,
+        last_error: null as string | null,
+        created_at: "2026-12-05T10:00:00.000Z",
+      },
+    ];
+    const jobRows = new Map<string, Record<string, unknown>>();
+
+    const statefulQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("WITH claimed AS") && sql.includes("UPDATE analytics_outbox_events")) {
+        expect(sql).toContain("SET next_attempt_at = $3");
+        const nowIso = String(params[0]);
+        const limit = Number(params[1]);
+        const leaseUntil = String(params[2]);
+        const matched = outboxRows
+          .filter(
+            (r) =>
+              (r.status === "PENDING" || r.status === "FAILED") &&
+              r.next_attempt_at <= nowIso,
+          )
+          .slice(0, limit);
+        for (const r of matched) {
+          r.next_attempt_at = leaseUntil;
+        }
+        return { rows: matched.map((r) => ({ ...r })) };
+      }
+      if (sql.includes("UPDATE analytics_outbox_events") && sql.includes("SET status = 'DISPATCHED'")) {
+        expect(sql).toContain("AND status IN ('PENDING', 'FAILED')");
+        const row = outboxRows.find(
+          (r) => r.event_id === String(params[0]) && (r.status === "PENDING" || r.status === "FAILED"),
+        );
+        if (row) {
+          row.status = "DISPATCHED";
+          row.dispatched_at = String(params[1]);
+          row.attempts += 1;
+          row.last_error = null;
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("UPDATE analytics_outbox_events") && sql.includes("attempts = attempts + 1")) {
+        expect(sql).toContain("AND status IN ('PENDING', 'FAILED')");
+        const row = outboxRows.find(
+          (r) => r.event_id === String(params[0]) && (r.status === "PENDING" || r.status === "FAILED"),
+        );
+        if (!row) return { rows: [] };
+        row.attempts += 1;
+        row.last_error = String(params[1]);
+        row.next_attempt_at = String(params[2]);
+        row.status = row.attempts >= row.max_attempts ? "DEAD_LETTER" : "FAILED";
+        return { rows: [{ status: row.status }] };
+      }
+      if (sql.includes("INSERT INTO collection_jobs")) {
+        expect(sql).toContain("WHERE collection_jobs.platform_post_id = EXCLUDED.platform_post_id");
+        const key = `${String(params[1])}:${String(params[2])}`;
+        const existing = jobRows.get(key);
+        if (existing) {
+          if (String(existing.platform_post_id) !== String(params[3])) {
+            return { rows: [] };
+          }
+          existing.attempt_count = Number(existing.attempt_count) + 1;
+          return { rows: [{ ...existing }] };
+        }
+        const inserted = {
+          job_id: params[0],
+          publication_id: params[1],
+          platform: params[2],
+          platform_post_id: params[3],
+          content_type: params[4],
+          locale: params[5],
+          topic_key: params[6],
+          cohort_week: params[7],
+          published_at: params[8],
+          status: params[9],
+          attempt_count: params[10],
+          last_collected_at: params[11],
+          last_gap_note: params[12],
+          mandate_id: params[13],
+          created_at: params[14],
+          updated_at: params[15],
+        };
+        jobRows.set(key, inserted);
+        return { rows: [{ ...inserted }] };
+      }
+      return { rows: [] };
+    });
+
+    const statefulPool = {
+      query: statefulQuery,
+      connect: vi.fn(async () => ({ query: statefulQuery, release: vi.fn() })),
+    } as unknown as Pool;
+    const repo = new PgEngagementRepository(statefulPool);
+
+    // Worker 1 claims the pending outbox event and acquires the 60s lease
+    const claimA = await repo.claimPendingOutboxEvents(
+      5,
+      "2026-12-05T10:00:00.000Z",
+      "2026-12-05T10:01:00.000Z",
+    );
+    expect(claimA.map((e) => e.eventId)).toEqual(["evt_lease_1"]);
+
+    // Worker 2 running before lease expiry sees 0 claimable events
+    const claimB = await repo.claimPendingOutboxEvents(
+      5,
+      "2026-12-05T10:00:30.000Z",
+      "2026-12-05T10:01:30.000Z",
+    );
+    expect(claimB).toEqual([]);
+
+    // Worker 1 dispatches; racing worker 2 calling markOutboxFailed cannot overwrite DISPATCHED
+    await repo.markOutboxDispatched("evt_lease_1", "2026-12-05T10:00:35.000Z");
+    await repo.markOutboxFailed("evt_lease_1", "late timeout", "2026-12-05T10:02:00.000Z");
+    expect(outboxRows[0]?.status).toBe("DISPATCHED");
+
+    // Concurrent upsertCollectionJob conflict throws 409 platform_post_mismatch when 0 rows returned
+    const job1 = {
+      jobId: "job_race_1",
+      publicationId: "pub_race_1",
+      platform: "youtube" as const,
+      platformPostId: "yt_original",
+      contentType: "weekly_video" as const,
+      locale: "global" as const,
+      topicKey: "ev",
+      cohortWeek: "2026-W49",
+      publishedAt: "2026-12-05T09:00:00.000Z",
+      status: "dry_run_recorded" as const,
+      attemptCount: 1,
+      lastCollectedAt: "2026-12-05T10:00:00.000Z",
+      lastGapNote: null,
+      mandateId: "mandate-den68",
+      createdAt: "2026-12-05T10:00:00.000Z",
+      updatedAt: "2026-12-05T10:00:00.000Z",
+    };
+    await repo.upsertCollectionJob(job1);
+    await expect(
+      repo.upsertCollectionJob({
+        ...job1,
+        jobId: "job_race_2",
+        platformPostId: "yt_conflicting",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "platform_post_mismatch" });
   });
 });

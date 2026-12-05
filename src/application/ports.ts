@@ -51,7 +51,11 @@ export interface EngagementRepositoryTx {
 export interface EngagementRepositoryPort extends EngagementRepositoryTx {
   readonly backendName: "postgres" | "memory";
   runInTransaction<T>(fn: (tx: EngagementRepositoryTx) => Promise<T>): Promise<T>;
-  claimPendingOutboxEvents(limit: number, nowIso: string): Promise<OutboxEventRecord[]>;
+  claimPendingOutboxEvents(
+    limit: number,
+    nowIso: string,
+    leaseUntilIso?: string,
+  ): Promise<OutboxEventRecord[]>;
   markOutboxDispatched(eventId: string, dispatchedAtIso: string): Promise<void>;
   markOutboxFailed(
     eventId: string,

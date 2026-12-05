@@ -492,4 +492,87 @@ describe("EngagementAnalyticsService (1-job-per-pub-platform, fail-closed, outbo
       }),
     ).rejects.toMatchObject({ statusCode: 400, code: "invalid_timestamp" });
   });
+
+  it("excludes concurrent outbox relay workers via lease advance and catches READ COMMITTED platform_post_mismatch", async () => {
+    const repository = new InMemoryEngagementRepository("2026-12-05T10:00:00.000Z");
+    const clock = { now: () => new Date("2026-12-05T10:00:00.000Z") };
+    let releasePublish!: () => void;
+    const publishGate = new Promise<void>((resolve) => {
+      releasePublish = resolve;
+    });
+    const slowPublisher: OutboxPublisherPort = {
+      publish: vi.fn(async () => {
+        await publishGate;
+      }),
+    };
+    const svc = new EngagementAnalyticsService(
+      repository,
+      { fetchOfficialMetrics: vi.fn() },
+      new VaultEnvSecretReader({}),
+      slowPublisher,
+      clock,
+    );
+
+    await svc.collectEngagement({
+      publicationId: "pub_concurrent",
+      platform: "youtube",
+      platformPostId: "yt_race_1",
+      contentType: "weekly_video",
+      locale: "global",
+      topicKey: "ev",
+      publishedAt: "2026-12-05T09:00:00.000Z",
+      mandateId: "mandate-den68",
+      idempotencyKey: "idem-concurrent-init",
+    });
+
+    // Worker 1 starts relaying and pauses mid-publish; worker 2 runs concurrently before lease expires
+    const worker1Promise = svc.relayOutbox({ idempotencyKey: "idem-relay-w1" });
+    await vi.waitFor(() => {
+      expect(slowPublisher.publish).toHaveBeenCalledTimes(1);
+    });
+    const worker2Result = await svc.relayOutbox({ idempotencyKey: "idem-relay-w2" });
+    expect(worker2Result).toMatchObject({ claimed: 0, dispatched: 0, failed: 0, deadLettered: 0 });
+
+    releasePublish();
+    const worker1Result = await worker1Promise;
+    expect(worker1Result).toMatchObject({ claimed: 1, dispatched: 1, failed: 0, deadLettered: 0 });
+    expect((await repository.listOutboxEvents())[0]?.status).toBe("DISPATCHED");
+
+    // Simulate READ COMMITTED race bypassing pre-check findCollectionJobByKey
+    const origRun = repository.runInTransaction.bind(repository);
+    const raceSpy = vi.spyOn(repository, "runInTransaction").mockImplementationOnce(async (fn) => {
+      return origRun(async (tx) =>
+        fn({
+          ...tx,
+          findCollectionJobByKey: async () => null,
+          getChannelSwitch: tx.getChannelSwitch.bind(tx),
+          listChannelSwitches: tx.listChannelSwitches.bind(tx),
+          upsertChannelSwitch: tx.upsertChannelSwitch.bind(tx),
+          findCollectionJobById: tx.findCollectionJobById.bind(tx),
+          listCollectionJobs: tx.listCollectionJobs.bind(tx),
+          upsertCollectionJob: tx.upsertCollectionJob.bind(tx),
+          insertSnapshot: tx.insertSnapshot.bind(tx),
+          findLatestSnapshotByJobId: tx.findLatestSnapshotByJobId.bind(tx),
+          listSnapshots: tx.listSnapshots.bind(tx),
+          findIdempotencyReceipt: tx.findIdempotencyReceipt.bind(tx),
+          saveIdempotencyReceipt: tx.saveIdempotencyReceipt.bind(tx),
+          insertOutboxEvent: tx.insertOutboxEvent.bind(tx),
+        }),
+      );
+    });
+    await expect(
+      svc.collectEngagement({
+        publicationId: "pub_concurrent",
+        platform: "youtube",
+        platformPostId: "yt_race_conflicting",
+        contentType: "weekly_video",
+        locale: "global",
+        topicKey: "ev",
+        publishedAt: "2026-12-05T09:00:00.000Z",
+        mandateId: "mandate-den68",
+        idempotencyKey: "idem-concurrent-conflict",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "platform_post_mismatch" });
+    raceSpy.mockRestore();
+  });
 });

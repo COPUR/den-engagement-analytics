@@ -1,3 +1,4 @@
+import { AnalyticsError } from "../../application/errors.js";
 import type {
   EngagementRepositoryPort,
   EngagementRepositoryTx,
@@ -97,8 +98,18 @@ class MemoryTx implements EngagementRepositoryTx {
   async upsertCollectionJob(job: CollectionJob): Promise<CollectionJob> {
     const compositeKey = `${job.publicationId}:${job.platform}`;
     const existingId = this.state.jobsByPubPlatform.get(compositeKey);
-    if (existingId && existingId !== job.jobId) {
-      throw new Error(`Unique constraint violation on (publicationId, platform): ${compositeKey}`);
+    if (existingId) {
+      const existingJob = this.state.jobsById.get(existingId);
+      if (existingJob && existingJob.platformPostId !== job.platformPostId) {
+        throw new AnalyticsError(
+          `Collection job for (${job.publicationId}, ${job.platform}) is already bound to platformPostId '${existingJob.platformPostId}'.`,
+          409,
+          "platform_post_mismatch",
+        );
+      }
+      if (existingId !== job.jobId) {
+        throw new Error(`Unique constraint violation on (publicationId, platform): ${compositeKey}`);
+      }
     }
     this.state.jobsByPubPlatform.set(compositeKey, job.jobId);
     this.state.jobsById.set(job.jobId, clone(job));
@@ -237,17 +248,25 @@ export class InMemoryEngagementRepository implements EngagementRepositoryPort {
     return new MemoryTx(this.state).insertOutboxEvent(event);
   }
 
-  async claimPendingOutboxEvents(limit: number, nowIso: string): Promise<OutboxEventRecord[]> {
+  async claimPendingOutboxEvents(
+    limit: number,
+    nowIso: string,
+    leaseUntilIso?: string,
+  ): Promise<OutboxEventRecord[]> {
+    const leaseUntil = leaseUntilIso ?? new Date(Date.parse(nowIso) + 60_000).toISOString();
     const due = [...this.state.outbox.values()]
       .filter((e) => (e.status === "PENDING" || e.status === "FAILED") && e.nextAttemptAt <= nowIso)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
+    for (const item of due) {
+      item.nextAttemptAt = leaseUntil;
+    }
     return due.map(clone);
   }
 
   async markOutboxDispatched(eventId: string, dispatchedAtIso: string): Promise<void> {
     const existing = this.state.outbox.get(eventId);
-    if (!existing) return;
+    if (!existing || (existing.status !== "PENDING" && existing.status !== "FAILED")) return;
     existing.status = "DISPATCHED";
     existing.dispatchedAt = dispatchedAtIso;
     existing.attempts += 1;
@@ -261,6 +280,9 @@ export class InMemoryEngagementRepository implements EngagementRepositoryPort {
   ): Promise<"FAILED" | "DEAD_LETTER"> {
     const existing = this.state.outbox.get(eventId);
     if (!existing) return "DEAD_LETTER";
+    if (existing.status !== "PENDING" && existing.status !== "FAILED") {
+      return existing.status === "DEAD_LETTER" ? "DEAD_LETTER" : "FAILED";
+    }
     existing.attempts += 1;
     existing.lastError = errorMessage;
     existing.nextAttemptAt = nextAttemptAtIso;

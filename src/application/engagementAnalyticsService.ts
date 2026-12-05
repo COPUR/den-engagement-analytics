@@ -730,8 +730,10 @@ export class EngagementAnalyticsService {
       return { ...cached, idempotentReplay: true };
     }
 
-    const nowIso = this.clock.now().toISOString();
-    const events = await this.repository.claimPendingOutboxEvents(limit, nowIso);
+    const nowMs = this.clock.now().getTime();
+    const nowIso = new Date(nowMs).toISOString();
+    const leaseUntilIso = new Date(nowMs + 60_000).toISOString();
+    const events = await this.repository.claimPendingOutboxEvents(limit, nowIso, leaseUntilIso);
 
     let dispatched = 0;
     let failed = 0;

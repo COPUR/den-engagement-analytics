@@ -1,4 +1,5 @@
 import type { Pool, PoolClient, QueryResult } from "pg";
+import { AnalyticsError } from "../../application/errors.js";
 import type {
   EngagementRepositoryPort,
   EngagementRepositoryTx,
@@ -227,6 +228,7 @@ class PgTx implements EngagementRepositoryTx {
          last_gap_note = EXCLUDED.last_gap_note,
          mandate_id = EXCLUDED.mandate_id,
          updated_at = EXCLUDED.updated_at
+       WHERE collection_jobs.platform_post_id = EXCLUDED.platform_post_id
        RETURNING *`,
       [
         job.jobId,
@@ -247,6 +249,13 @@ class PgTx implements EngagementRepositoryTx {
         job.updatedAt,
       ],
     );
+    if (!res.rows[0]) {
+      throw new AnalyticsError(
+        `Collection job for (${job.publicationId}, ${job.platform}) is already bound to a different platformPostId than '${job.platformPostId}'.`,
+        409,
+        "platform_post_mismatch",
+      );
+    }
     return mapJobRow(res.rows[0] as Record<string, unknown>);
   }
 
@@ -466,23 +475,37 @@ export class PgEngagementRepository implements EngagementRepositoryPort {
     return this.direct.insertOutboxEvent(event);
   }
 
-  async claimPendingOutboxEvents(limit: number, nowIso: string): Promise<OutboxEventRecord[]> {
+  async claimPendingOutboxEvents(
+    limit: number,
+    nowIso: string,
+    leaseUntilIso?: string,
+  ): Promise<OutboxEventRecord[]> {
+    const leaseUntil = leaseUntilIso ?? new Date(Date.parse(nowIso) + 60_000).toISOString();
     const res: QueryResult = await this.pool.query(
-      `SELECT * FROM analytics_outbox_events
-       WHERE status IN ('PENDING', 'FAILED') AND next_attempt_at <= $1
-       ORDER BY created_at ASC
-       LIMIT $2
-       FOR UPDATE SKIP LOCKED`,
-      [nowIso, limit],
+      `WITH claimed AS (
+         SELECT event_id FROM analytics_outbox_events
+         WHERE status IN ('PENDING', 'FAILED') AND next_attempt_at <= $1
+         ORDER BY created_at ASC
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE analytics_outbox_events o
+       SET next_attempt_at = $3
+       FROM claimed
+       WHERE o.event_id = claimed.event_id
+       RETURNING o.*`,
+      [nowIso, limit, leaseUntil],
     );
-    return (res.rows as Record<string, unknown>[]).map(mapOutboxRow);
+    return (res.rows as Record<string, unknown>[])
+      .map(mapOutboxRow)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   async markOutboxDispatched(eventId: string, dispatchedAtIso: string): Promise<void> {
     await this.pool.query(
       `UPDATE analytics_outbox_events
        SET status = 'DISPATCHED', dispatched_at = $2, attempts = attempts + 1, last_error = NULL
-       WHERE event_id = $1`,
+       WHERE event_id = $1 AND status IN ('PENDING', 'FAILED')`,
       [eventId, dispatchedAtIso],
     );
   }
@@ -498,7 +521,7 @@ export class PgEngagementRepository implements EngagementRepositoryPort {
            last_error = $2,
            next_attempt_at = $3,
            status = CASE WHEN attempts + 1 >= max_attempts THEN 'DEAD_LETTER' ELSE 'FAILED' END
-       WHERE event_id = $1
+       WHERE event_id = $1 AND status IN ('PENDING', 'FAILED')
        RETURNING status`,
       [eventId, errorMessage, nextAttemptAtIso],
     );
