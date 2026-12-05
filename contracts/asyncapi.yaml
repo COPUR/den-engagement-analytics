@@ -1,0 +1,157 @@
+asyncapi: 3.0.0
+info:
+  title: DEN Engagement & Cohort Analytics Events
+  version: 1.0.0
+  description: >
+    Transactional outbox event contract for DEN-68 (NEWS-18, NEWS-19). Emits
+    den.analytics.snapshot.recorded.v1 with CloudEvents 1.0 headers, valid non-zero
+    W3C traceparent, and official-API gap note metadata inside the DEN bounded context (t65u).
+defaultContentType: application/json
+servers:
+  kafkaLocal:
+    host: 127.0.0.1:9092
+    protocol: kafka
+    description: DEN bounded-context Kafka topic fed by PostgreSQL transactional outbox relay
+components:
+  schemas:
+    CloudEventHeaders:
+      type: object
+      additionalProperties: false
+      required:
+        - ce_id
+        - ce_type
+        - ce_specversion
+        - ce_source
+        - ce_time
+        - traceparent
+        - mandateid
+      properties:
+        ce_id:
+          type: string
+          minLength: 8
+        ce_type:
+          type: string
+          const: den.analytics.snapshot.recorded.v1
+        ce_specversion:
+          type: string
+          const: "1.0"
+        ce_source:
+          type: string
+          const: /den/den-engagement-analytics
+        ce_time:
+          type: string
+          format: date-time
+        traceparent:
+          type: string
+          pattern: "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+        mandateid:
+          type: string
+          minLength: 3
+    EngagementMetricSet:
+      type: object
+      additionalProperties: false
+      required:
+        - views
+        - likes
+        - comments
+        - shares
+        - reach
+      properties:
+        views:
+          type: ["integer", "null"]
+          minimum: 0
+        likes:
+          type: ["integer", "null"]
+          minimum: 0
+        comments:
+          type: ["integer", "null"]
+          minimum: 0
+        shares:
+          type: ["integer", "null"]
+          minimum: 0
+        reach:
+          type: ["integer", "null"]
+          minimum: 0
+  messages:
+    AnalyticsSnapshotRecorded:
+      name: AnalyticsSnapshotRecorded
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/CloudEventHeaders"
+      payload:
+        type: object
+        additionalProperties: false
+        required:
+          - snapshotId
+          - jobId
+          - publicationId
+          - platform
+          - platformPostId
+          - contentType
+          - locale
+          - topicKey
+          - cohortWeek
+          - mode
+          - metrics
+          - officialApiGapNote
+          - sourceApi
+          - externalApiCalled
+          - mandateId
+          - collectedAt
+        properties:
+          snapshotId:
+            type: string
+            minLength: 6
+          jobId:
+            type: string
+            minLength: 6
+          publicationId:
+            type: string
+            minLength: 3
+          platform:
+            type: string
+            enum: [youtube, x, tiktok, instagram]
+          platformPostId:
+            type: string
+            minLength: 1
+          contentType:
+            type: string
+            enum: [weekly_video, short, article, newsletter]
+          locale:
+            type: string
+            enum: [tr, global]
+          topicKey:
+            type: string
+            minLength: 1
+          cohortWeek:
+            type: string
+            pattern: "^[0-9]{4}-W[0-9]{2}$"
+          mode:
+            type: string
+            enum: [dry_run, live]
+          metrics:
+            $ref: "#/components/schemas/EngagementMetricSet"
+          officialApiGapNote:
+            type: ["string", "null"]
+          sourceApi:
+            type: string
+            minLength: 3
+          externalApiCalled:
+            type: boolean
+          mandateId:
+            type: string
+            minLength: 3
+          collectedAt:
+            type: string
+            format: date-time
+channels:
+  den.analytics.snapshot.recorded.v1:
+    address: den.analytics.snapshot.recorded.v1
+    messages:
+      AnalyticsSnapshotRecorded:
+        $ref: "#/components/messages/AnalyticsSnapshotRecorded"
+operations:
+  sendAnalyticsSnapshotRecorded:
+    action: send
+    channel:
+      $ref: "#/channels/den.analytics.snapshot.recorded.v1"

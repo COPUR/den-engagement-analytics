@@ -1,0 +1,70 @@
+apiVersion: apisouq.internal/v1alpha1
+kind: ApiServiceManifest
+metadata:
+  serviceId: den-engagement-analytics
+  displayName: DEN Official-API Engagement & Cohort Analytics Store
+  card: DEN-68
+  decisionRef: DEC-9
+  family: DEN
+  boundedContext: DEN
+  isolationRule: t65u
+  owner: daily-ev-news-agent
+  domain: engagement-and-cohort-analytics
+  contractFirst: true
+  externalRegistration:
+    targetRepo: COPUR/Api-Souq-Plus
+    mode: in-repo-manifest
+    registeredExternally: false
+    autoPush: false
+    holdReason: Held as declarative in-repo manifest during DEN-68 PR delivery (zero external push to COPUR/Api-Souq-Plus).
+spec:
+  useCases:
+    - NEWS-18
+    - NEWS-19
+  ossStack:
+    runtime: Node.js 24 LTS / TypeScript 7.0
+    storage: PostgreSQL 18.5 + TimescaleDB-ready hypertable schema
+    observability: OpenTelemetry W3C traceparent + Prometheus text metrics
+  contracts:
+    openapi:
+      path: contracts/openapi.yaml
+      version: "3.1.0"
+      jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+      securitySchemes: [BearerAuth]
+    asyncapi:
+      path: contracts/asyncapi.yaml
+      version: "3.0.0"
+      binding: kafka
+      topics:
+        - den.analytics.snapshot.recorded.v1
+  guardrails:
+    dryRunDefault: true
+    channelsDefaultEnabled: false
+    officialApisOnly: true
+    scrapingAllowed: false
+    paidSaasAllowed: false
+    redisPubSubAllowed: false
+    oneJobPerPublicationPerPlatform: true
+    idempotencyWindowHours: 24
+    cloudEventsSpecVersion: "1.0"
+    requiredCloudEventsHeaders:
+      - ce_id
+      - ce_type
+      - ce_specversion
+      - ce_source
+      - ce_time
+      - traceparent
+      - mandateid
+  supportedOfficialApis:
+    - platform: youtube
+      api: YouTube Data API v3
+      baseUrl: https://www.googleapis.com/youtube/v3
+    - platform: x
+      api: X API v2
+      baseUrl: https://api.x.com/2
+    - platform: tiktok
+      api: TikTok API v2
+      baseUrl: https://open.tiktokapis.com/v2
+    - platform: instagram
+      api: Instagram Graph API v21.0
+      baseUrl: https://graph.facebook.com/v21.0

@@ -1,0 +1,962 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: DEN Official-API Engagement & Cohort Analytics Store API
+  version: 1.0.0
+  summary: >
+    Self-hosted engagement metrics ingestion (YouTube Data API v3, X API v2, TikTok API v2,
+    Instagram Graph API) and cohort/growth reporting strictly inside the DEN bounded context (t65u).
+  description: >
+    Contract-first OpenAPI 3.1.0 specification for DEN-68 (NEWS-18, NEWS-19). Enforces one idempotent
+    collection job per publication per platform, fail-closed OFF and dryRun=true defaults until Ali
+    connects vault/env credentials and activates each channel, 24-hour Idempotency-Key replay/409
+    semantics, W3C traceparent continuity, and explicit officialApiGapNote reporting whenever an
+    official platform API does not expose one of views, likes, comments, shares, or reach.
+servers:
+  - url: http://127.0.0.1:8090
+    description: Local DEN Engagement Analytics HTTP runtime
+tags:
+  - name: Health
+    description: Operational liveness and database readiness endpoints.
+  - name: Channels
+    description: Fail-closed official platform channel activation switches.
+  - name: CollectionJobs
+    description: Idempotent 1-per-publication-per-platform engagement ingestion jobs.
+  - name: AnalyticsReports
+    description: Per-platform and cohort/growth engagement analytics reports.
+  - name: Outbox
+    description: Transactional CloudEvents 1.0 outbox relay control.
+security:
+  - BearerAuth: []
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Vault/env-configured bearer token carrying den:analytics:read, den:analytics:write, or den:analytics:admin scopes.
+  parameters:
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-supplied idempotency token enforced across a 24-hour replay window.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: "^[A-Za-z0-9._:-]{8,128}$"
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      description: Optional valid non-zero W3C traceparent header; rejected with 400 if malformed.
+      schema:
+        type: string
+        pattern: "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+    PlatformPathParam:
+      name: platform
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Platform"
+    JobIdPathParam:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 6
+        maxLength: 128
+    PublicationIdPathParam:
+      name: publicationId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 3
+        maxLength: 128
+  schemas:
+    Platform:
+      type: string
+      enum: [youtube, x, tiktok, instagram]
+    ContentType:
+      type: string
+      enum: [weekly_video, short, article, newsletter]
+    NewsLocale:
+      type: string
+      enum: [tr, global]
+    CollectionMode:
+      type: string
+      enum: [dry_run, live]
+    JobStatus:
+      type: string
+      enum: [dry_run_recorded, collected, partial_metrics]
+    CohortGroupBy:
+      type: string
+      enum: [week, contentType, locale, topicKey]
+    EngagementMetrics:
+      type: object
+      additionalProperties: false
+      required: [views, likes, comments, shares, reach]
+      properties:
+        views:
+          type: ["integer", "null"]
+          minimum: 0
+        likes:
+          type: ["integer", "null"]
+          minimum: 0
+        comments:
+          type: ["integer", "null"]
+          minimum: 0
+        shares:
+          type: ["integer", "null"]
+          minimum: 0
+        reach:
+          type: ["integer", "null"]
+          minimum: 0
+    ChannelSwitchState:
+      type: object
+      additionalProperties: false
+      required:
+        - platform
+        - officialApiName
+        - officialApiBaseUrl
+        - enabled
+        - dryRun
+        - accountConnected
+        - accountLabel
+        - requiredVaultEnvKeys
+        - supportedMetrics
+        - defaultOfficialApiGapNote
+        - updatedBy
+        - mandateId
+        - updatedAt
+      properties:
+        platform:
+          $ref: "#/components/schemas/Platform"
+        officialApiName:
+          type: string
+        officialApiBaseUrl:
+          type: string
+        enabled:
+          type: boolean
+        dryRun:
+          type: boolean
+        accountConnected:
+          type: boolean
+        accountLabel:
+          type: ["string", "null"]
+        requiredVaultEnvKeys:
+          type: array
+          items:
+            type: string
+        supportedMetrics:
+          type: array
+          items:
+            type: string
+            enum: [views, likes, comments, shares, reach]
+        defaultOfficialApiGapNote:
+          type: ["string", "null"]
+        updatedBy:
+          type: ["string", "null"]
+        mandateId:
+          type: ["string", "null"]
+        updatedAt:
+          type: string
+          format: date-time
+    SwitchChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled, dryRun, mandateId]
+      properties:
+        enabled:
+          type: boolean
+        dryRun:
+          type: boolean
+        accountLabel:
+          type: ["string", "null"]
+        confirmation:
+          type: ["string", "null"]
+        mandateId:
+          type: string
+          minLength: 3
+          maxLength: 128
+    SwitchChannelResponse:
+      type: object
+      additionalProperties: false
+      required: [channel, idempotentReplay]
+      properties:
+        channel:
+          $ref: "#/components/schemas/ChannelSwitchState"
+        idempotentReplay:
+          type: boolean
+    CollectEngagementRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - publicationId
+        - platform
+        - platformPostId
+        - contentType
+        - locale
+        - topicKey
+        - publishedAt
+        - mandateId
+      properties:
+        publicationId:
+          type: string
+          minLength: 3
+          maxLength: 128
+        platform:
+          $ref: "#/components/schemas/Platform"
+        platformPostId:
+          type: string
+          minLength: 1
+          maxLength: 256
+        contentType:
+          $ref: "#/components/schemas/ContentType"
+        locale:
+          $ref: "#/components/schemas/NewsLocale"
+        topicKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+        publishedAt:
+          type: string
+          format: date-time
+        mandateId:
+          type: string
+          minLength: 3
+          maxLength: 128
+        dryRun:
+          type: boolean
+          default: true
+    CollectionJob:
+      type: object
+      additionalProperties: false
+      required:
+        - jobId
+        - publicationId
+        - platform
+        - platformPostId
+        - contentType
+        - locale
+        - topicKey
+        - cohortWeek
+        - publishedAt
+        - status
+        - attemptCount
+        - lastCollectedAt
+        - lastGapNote
+        - mandateId
+        - createdAt
+        - updatedAt
+      properties:
+        jobId:
+          type: string
+        publicationId:
+          type: string
+        platform:
+          $ref: "#/components/schemas/Platform"
+        platformPostId:
+          type: string
+        contentType:
+          $ref: "#/components/schemas/ContentType"
+        locale:
+          $ref: "#/components/schemas/NewsLocale"
+        topicKey:
+          type: string
+        cohortWeek:
+          type: string
+          pattern: "^[0-9]{4}-W[0-9]{2}$"
+        publishedAt:
+          type: string
+          format: date-time
+        status:
+          $ref: "#/components/schemas/JobStatus"
+        attemptCount:
+          type: integer
+          minimum: 1
+        lastCollectedAt:
+          type: string
+          format: date-time
+        lastGapNote:
+          type: ["string", "null"]
+        mandateId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    EngagementSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - snapshotId
+        - jobId
+        - publicationId
+        - platform
+        - platformPostId
+        - cohortWeek
+        - contentType
+        - locale
+        - topicKey
+        - mode
+        - metrics
+        - officialApiGapNote
+        - sourceApi
+        - externalApiCalled
+        - idempotencyKey
+        - mandateId
+        - traceparent
+        - collectedAt
+      properties:
+        snapshotId:
+          type: string
+        jobId:
+          type: string
+        publicationId:
+          type: string
+        platform:
+          $ref: "#/components/schemas/Platform"
+        platformPostId:
+          type: string
+        cohortWeek:
+          type: string
+          pattern: "^[0-9]{4}-W[0-9]{2}$"
+        contentType:
+          $ref: "#/components/schemas/ContentType"
+        locale:
+          $ref: "#/components/schemas/NewsLocale"
+        topicKey:
+          type: string
+        mode:
+          $ref: "#/components/schemas/CollectionMode"
+        metrics:
+          $ref: "#/components/schemas/EngagementMetrics"
+        officialApiGapNote:
+          type: ["string", "null"]
+        sourceApi:
+          type: string
+        externalApiCalled:
+          type: boolean
+        idempotencyKey:
+          type: string
+        mandateId:
+          type: string
+        traceparent:
+          type: string
+          pattern: "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+        collectedAt:
+          type: string
+          format: date-time
+    CollectionExecutionResult:
+      type: object
+      additionalProperties: false
+      required: [job, snapshot, externalApiCalled, idempotentReplay]
+      properties:
+        job:
+          $ref: "#/components/schemas/CollectionJob"
+        snapshot:
+          $ref: "#/components/schemas/EngagementSnapshot"
+        externalApiCalled:
+          type: boolean
+        idempotentReplay:
+          type: boolean
+    PublicationEngagementReport:
+      type: object
+      additionalProperties: false
+      required:
+        - publicationId
+        - platforms
+        - totals
+        - engagementRate
+        - snapshotCount
+        - officialApiGapNotes
+        - history
+      properties:
+        publicationId:
+          type: string
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/EngagementSnapshot"
+        totals:
+          $ref: "#/components/schemas/EngagementMetrics"
+        engagementRate:
+          type: number
+        snapshotCount:
+          type: integer
+          minimum: 0
+        officialApiGapNotes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [platform, note]
+            properties:
+              platform:
+                $ref: "#/components/schemas/Platform"
+              note:
+                type: string
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/EngagementSnapshot"
+    PlatformSummaryItem:
+      type: object
+      additionalProperties: false
+      required:
+        - platform
+        - publicationCount
+        - snapshotCount
+        - dryRunSnapshotCount
+        - liveSnapshotCount
+        - totals
+        - engagementRate
+        - gapNoteCount
+        - missingMetricCounts
+      properties:
+        platform:
+          $ref: "#/components/schemas/Platform"
+        publicationCount:
+          type: integer
+          minimum: 0
+        snapshotCount:
+          type: integer
+          minimum: 0
+        dryRunSnapshotCount:
+          type: integer
+          minimum: 0
+        liveSnapshotCount:
+          type: integer
+          minimum: 0
+        totals:
+          $ref: "#/components/schemas/EngagementMetrics"
+        engagementRate:
+          type: number
+        gapNoteCount:
+          type: integer
+          minimum: 0
+        missingMetricCounts:
+          type: object
+          additionalProperties: false
+          required: [views, likes, comments, shares, reach]
+          properties:
+            views:
+              type: integer
+              minimum: 0
+            likes:
+              type: integer
+              minimum: 0
+            comments:
+              type: integer
+              minimum: 0
+            shares:
+              type: integer
+              minimum: 0
+            reach:
+              type: integer
+              minimum: 0
+    PlatformSummaryResponse:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, items]
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformSummaryItem"
+    CohortSummaryItem:
+      type: object
+      additionalProperties: false
+      required:
+        - cohortKey
+        - groupBy
+        - publicationCount
+        - snapshotCount
+        - platforms
+        - totals
+        - engagementRate
+        - viewsDelta
+        - viewsGrowthPct
+        - likesDelta
+        - commentsDelta
+        - sharesDelta
+        - reachDelta
+      properties:
+        cohortKey:
+          type: string
+        groupBy:
+          $ref: "#/components/schemas/CohortGroupBy"
+        publicationCount:
+          type: integer
+          minimum: 0
+        snapshotCount:
+          type: integer
+          minimum: 0
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/Platform"
+        totals:
+          $ref: "#/components/schemas/EngagementMetrics"
+        engagementRate:
+          type: number
+        viewsDelta:
+          type: integer
+        viewsGrowthPct:
+          type: ["number", "null"]
+        likesDelta:
+          type: integer
+        commentsDelta:
+          type: integer
+        sharesDelta:
+          type: integer
+        reachDelta:
+          type: integer
+    CohortSummaryResponse:
+      type: object
+      additionalProperties: false
+      required: [groupBy, generatedAt, items]
+      properties:
+        groupBy:
+          $ref: "#/components/schemas/CohortGroupBy"
+        generatedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CohortSummaryItem"
+    OutboxRelayResult:
+      type: object
+      additionalProperties: false
+      required: [claimed, dispatched, failed, deadLettered, idempotentReplay]
+      properties:
+        claimed:
+          type: integer
+          minimum: 0
+        dispatched:
+          type: integer
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        deadLettered:
+          type: integer
+          minimum: 0
+        idempotentReplay:
+          type: boolean
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error, code, message, status]
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+        status:
+          type: integer
+  responses:
+    BadRequest:
+      description: Validation failed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid bearer token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient scope or fail-closed channel OFF / dry-run gate active.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Requested resource was not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Idempotency-Key payload conflict, platformPostId mismatch, or missing vault credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      security: []
+      summary: Status-only liveness probe.
+      responses:
+        "200":
+          description: Service alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, service]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  service:
+                    type: string
+  /ready:
+    get:
+      tags: [Health]
+      operationId: getReady
+      security: []
+      summary: Database readiness probe.
+      responses:
+        "200":
+          description: Repository ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, storageBackend]
+                properties:
+                  status:
+                    type: string
+                    enum: [ready, not_ready]
+                  storageBackend:
+                    type: string
+                    enum: [postgres, memory]
+        "503":
+          description: Repository unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, storageBackend]
+                properties:
+                  status:
+                    type: string
+                  storageBackend:
+                    type: string
+  /v1/channels:
+    get:
+      tags: [Channels]
+      operationId: listAnalyticsChannels
+      summary: List all 4 official social API channels and their fail-closed OFF/dry-run status.
+      responses:
+        "200":
+          description: Channel switch list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [defaults, items]
+                properties:
+                  defaults:
+                    type: object
+                    additionalProperties: false
+                    required: [enabled, dryRun]
+                    properties:
+                      enabled:
+                        type: boolean
+                      dryRun:
+                        type: boolean
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ChannelSwitchState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/channels/{platform}/switch:
+    post:
+      tags: [Channels]
+      operationId: updateAnalyticsChannelSwitch
+      summary: Toggle a platform channel ON/OFF or dryRun mode (requires vault OAuth credentials and confirmation phrase when enabling).
+      parameters:
+        - $ref: "#/components/parameters/PlatformPathParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwitchChannelRequest"
+      responses:
+        "200":
+          description: Channel switch updated or idempotently replayed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SwitchChannelResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/collection-jobs:
+    post:
+      tags: [CollectionJobs]
+      operationId: collectPublicationEngagement
+      summary: Run or idempotently replay the single collection job for (publicationId, platform).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollectEngagementRequest"
+      responses:
+        "201":
+          description: Engagement snapshot collected (or recorded in dry-run) and CloudEvent queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionExecutionResult"
+        "200":
+          description: 24-hour Idempotency-Key replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionExecutionResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      tags: [CollectionJobs]
+      operationId: listCollectionJobs
+      summary: List publication-platform collection jobs.
+      parameters:
+        - name: publicationId
+          in: query
+          schema:
+            type: string
+        - name: platform
+          in: query
+          schema:
+            $ref: "#/components/schemas/Platform"
+        - name: cohortWeek
+          in: query
+          schema:
+            type: string
+            pattern: "^[0-9]{4}-W[0-9]{2}$"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Paginated collection jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, total, limit, offset, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CollectionJob"
+                  total:
+                    type: integer
+                    minimum: 0
+                  limit:
+                    type: integer
+                    minimum: 1
+                  offset:
+                    type: integer
+                    minimum: 0
+                  hasMore:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/collection-jobs/{jobId}:
+    get:
+      tags: [CollectionJobs]
+      operationId: getCollectionJobById
+      summary: Retrieve one collection job and its latest snapshot.
+      parameters:
+        - $ref: "#/components/parameters/JobIdPathParam"
+      responses:
+        "200":
+          description: Job and latest snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [job, latestSnapshot]
+                properties:
+                  job:
+                    $ref: "#/components/schemas/CollectionJob"
+                  latestSnapshot:
+                    $ref: "#/components/schemas/EngagementSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/publications/{publicationId}/engagement:
+    get:
+      tags: [AnalyticsReports]
+      operationId: getPublicationEngagementReport
+      summary: Per-publication engagement metrics across YouTube, X, TikTok, and Instagram with gap notes.
+      parameters:
+        - $ref: "#/components/parameters/PublicationIdPathParam"
+      responses:
+        "200":
+          description: Publication engagement breakdown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicationEngagementReport"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/platforms/summary:
+    get:
+      tags: [AnalyticsReports]
+      operationId: getPlatformEngagementSummary
+      summary: Aggregate views, likes, comments, shares, reach, engagement rate, and API gap counts per platform.
+      parameters:
+        - name: platform
+          in: query
+          schema:
+            $ref: "#/components/schemas/Platform"
+        - name: contentType
+          in: query
+          schema:
+            $ref: "#/components/schemas/ContentType"
+        - name: locale
+          in: query
+          schema:
+            $ref: "#/components/schemas/NewsLocale"
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Platform engagement summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformSummaryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/cohorts/summary:
+    get:
+      tags: [AnalyticsReports]
+      operationId: getCohortGrowthSummary
+      summary: Cohort and growth KPI breakdown across ISO week, contentType, locale, or topicKey.
+      parameters:
+        - name: groupBy
+          in: query
+          schema:
+            $ref: "#/components/schemas/CohortGroupBy"
+        - name: platform
+          in: query
+          schema:
+            $ref: "#/components/schemas/Platform"
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Cohort and growth report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CohortSummaryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/outbox/relay:
+    post:
+      tags: [Outbox]
+      operationId: relayAnalyticsOutbox
+      summary: Dispatch pending CloudEvents 1.0 records from the PostgreSQL outbox.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      responses:
+        "200":
+          description: Outbox relay summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OutboxRelayResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
