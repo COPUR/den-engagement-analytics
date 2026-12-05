@@ -2,6 +2,7 @@
 node_modules/
 dist/
 coverage/
+reports/
 .vitest/
 .npm-cache/
 .env

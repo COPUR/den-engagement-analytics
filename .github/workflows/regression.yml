@@ -1,0 +1,102 @@
+name: Acceptance Regression & Shippability Score
+
+on:
+  pull_request:
+    branches: ["main"]
+  schedule:
+    # 02:00 Asia/Dubai (UTC+4)
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  bdd-regression:
+    name: DEN Acceptance (@smoke + @den, Testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Python 3.13 (for score.py)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript build
+        run: npm run build
+
+      - name: Run blocking v0.1 + v0.2 @mvp acceptance gate (Testcontainers)
+        run: npm run test:bdd:smoke
+
+      - name: Run full @den acceptance suite for cumulative report (v0.1..v0.3)
+        run: npm run test:bdd || true
+
+      - name: Compute MVP shippability score
+        run: |
+          npm run test:bdd:score
+          {
+            echo "### DEN Acceptance & Shippability Score"
+            echo ""
+            cat reports/score.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Cucumber JSON, JUnit XML & Score artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: den-bdd-reports-${{ github.run_id }}
+          path: |
+            reports/cucumber.json
+            reports/junit.xml
+            reports/score.md
+            reports/score.json
+          retention-days: 30
+
+      - name: Comment shippability score on PR
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const marker = '<!-- den-engagement-analytics-bdd-score -->';
+            const scoreMd = fs.readFileSync('reports/score.md', 'utf8');
+            const body = `${marker}\n### DEN Acceptance & Shippability Score (\`den-engagement-analytics\`)\n\n${scoreMd}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
