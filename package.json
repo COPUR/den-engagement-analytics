@@ -13,6 +13,9 @@
     "dev": "tsx watch src/server.ts",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:bdd:smoke": "node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --tags \"@mvp and (@smoke or @mvp-v0.1 or @mvp-v0.2)\"",
+    "test:bdd": "node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --tags \"@den\"",
+    "test:bdd:score": "python3 tests/features/tools/score.py --features tests/features --gates tests/features/gates.json --md reports/score.md --json reports/score.json reports/cucumber.json",
     "verify": "npm run build && npm run test:coverage"
   },
   "dependencies": {
@@ -21,6 +24,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cucumber/cucumber": "^13.3.0",
+    "@testcontainers/postgresql": "^12.2.2",
     "@types/express": "5.0.6",
     "@types/node": "24.13.3",
     "@types/pg": "8.23.1",
