@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:18.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-den_analytics}
+      POSTGRES_USER: ${POSTGRES_USER:-den_analytics}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in env/vault}
+    volumes:
+      - ./db/migrations/001_engagement_analytics_schema.sql:/docker-entrypoint-initdb.d/001_engagement_analytics_schema.sql:ro
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-den_analytics} -d ${POSTGRES_DB:-den_analytics}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  den-engagement-analytics:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8090"
+      STORAGE_BACKEND: postgres
+      DATABASE_URL: postgres://${POSTGRES_USER:-den_analytics}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in env/vault}@postgres:5432/${POSTGRES_DB:-den_analytics}
+      DEN_ANALYTICS_API_TOKENS_JSON: ${DEN_ANALYTICS_API_TOKENS_JSON:?DEN_ANALYTICS_API_TOKENS_JSON must be set in env/vault}
+    ports:
+      - "127.0.0.1:8090:8090"
+
+  grafana:
+    image: grafana/grafana:13.0.2
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER:-den-ops}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD must be set in env/vault}
+    ports:
+      - "127.0.0.1:3001:3000"
+
+volumes:
+  pg_data:
