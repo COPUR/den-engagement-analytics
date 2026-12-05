@@ -1,5 +1,5 @@
 export default {
-  paths: ["tests/features/den/*.feature"],
+  paths: ["tests/features/den/**/*.feature"],
   import: [
     "tests/acceptance/support/world.ts",
     "tests/acceptance/steps/common.steps.ts",

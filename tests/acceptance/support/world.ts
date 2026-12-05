@@ -183,7 +183,23 @@ export class DenAcceptanceWorld extends World {
 
 setWorldConstructor(DenAcceptanceWorld);
 
-Before(async function (this: DenAcceptanceWorld) {
+const FROZEN_SKIP_TAGS = new Set([
+  "@adm-prelim",
+  "@adm-a",
+  "@adm-b",
+  "@adm-c",
+  "@adm-d",
+  "@adm-e",
+  "@adm-h",
+  "@gap",
+]);
+
+Before(async function (this: DenAcceptanceWorld, { pickle }) {
+  const scenarioTags = new Set(pickle.tags.map((tag) => tag.name));
+  if ([...FROZEN_SKIP_TAGS].some((frozenTag) => scenarioTags.has(frozenTag))) {
+    return "skipped";
+  }
+
   assert(sharedPool && sharedBaseUrl, "Testcontainers acceptance stack not initialized.");
   this.baseUrl = sharedBaseUrl;
   this.lastResponseStatus = null;

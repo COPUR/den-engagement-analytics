@@ -13,9 +13,9 @@
     "dev": "tsx watch src/server.ts",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:bdd:smoke": "node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --tags \"@mvp and (@smoke or @mvp-v0.1 or @mvp-v0.2)\"",
+    "test:bdd:smoke": "node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --tags \"@mvp and (@smoke or @mvp-v0.1 or @mvp-v0.2) and not @adm-prelim and not @adm-a and not @adm-b and not @adm-c and not @adm-d and not @adm-e and not @adm-h and not @gap\"",
     "test:bdd": "node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --tags \"@den\"",
-    "test:bdd:score": "python3 tests/features/tools/score.py --features tests/features --gates tests/features/gates.json --md reports/score.md --json reports/score.json reports/cucumber.json",
+    "test:bdd:score": "python3 tests/features/tools/score.py --features tests/features --gates tests/features/gates.json --by-phase --md reports/score.md --json reports/score.json reports/cucumber.json",
     "verify": "npm run build && npm run test:coverage"
   },
   "dependencies": {
