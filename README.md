@@ -6,7 +6,7 @@ Self-hosted open-source official-API engagement & cohort analytics store inside 
 
 - **Point of view:** This repository is the authoritative self-owned engagement and cohort analytics warehouse for `DEN` (`NEWS-18`, `NEWS-19`). It replaces third-party analytics SaaS (`DEN-63` / `DEC-9`) and operates strictly inside the `DEN` bounded context (`t65u`) with zero runtime or database dependencies on `OPF`, `CBDC`, `LEND`, `EVPNC`, or `MSF`.
 - **Business value:** After each daily/weekly video, vertical Short, article, or newsletter publication, `DEN` ingests standardized engagement (`views`, `likes`, `comments`, `shares`, `reach`) exclusively through official social platform APIs (`YouTube Data API v3`, `X API v2`, `TikTok API v2`, `Instagram Graph API v21.0`) — never scraping — and powers weekly/topic/locale cohort growth reporting (`NEWS-19`).
-- **Product value:** Downstream editorial optimization and self-hosted BI (`Grafana` / `PostgreSQL + TimescaleDB`) gain deterministic **one-job-per-publication-per-platform** idempotency, fail-closed `OFF` / `dry-run` safety until Ali connects OAuth tokens in vault/env, explicit `officialApiGapNote` transparency when a platform API omits a metric, and CloudEvents `1.0` auditability (`den.analytics.snapshot.recorded.v1`).
+- **Product value:** Downstream editorial optimization and self-hosted BI (`Grafana` / `PostgreSQL + TimescaleDB`) gain deterministic **one-job-per-publication-per-platform** idempotency, fail-closed `OFF` / `dry-run` safety until the owner connects OAuth tokens in vault/env, explicit `officialApiGapNote` transparency when a platform API omits a metric, and CloudEvents `1.0` auditability (`den.analytics.snapshot.recorded.v1`).
 
 ## 2. Exposed services and contracts
 
@@ -44,9 +44,9 @@ flowchart LR
 
 ### 4.1 Business
 
-- **Current state:** Enforces one logical collection job per `(publicationId, platform)` across `youtube`, `x`, `tiktok`, and `instagram`, capturing `views`, `likes`, `comments`, `shares`, and `reach` with fail-closed `enabled=false` (`OFF`) and `dryRun=true` defaults until Ali connects OAuth tokens via vault/env and explicitly flips a channel switch.
+- **Current state:** Enforces one logical collection job per `(publicationId, platform)` across `youtube`, `x`, `tiktok`, and `instagram`, capturing `views`, `likes`, `comments`, `shares`, and `reach` with fail-closed `enabled=false` (`OFF`) and `dryRun=true` defaults until the owner connects OAuth tokens via vault/env and explicitly flips a channel switch.
 - **Target vision:** Closed-loop `DEN-J5` / `DEN-J6` engagement warehouse feeding automated A/B experiment scoring (`DEN-61`) and self-hosted Grafana dashboards (`NEWS-19`) with zero paid third-party SaaS lock-in (`DEN-63`).
-- **Gaps:** Self-hosted UTM shortlink redirector (`NEWS-19` click attribution) and scheduled cron/worker runner deployments sit in subsequent delivery cards once Ali connects live social accounts.
+- **Gaps:** Self-hosted UTM shortlink redirector (`NEWS-19` click attribution) and scheduled cron/worker runner deployments sit in subsequent delivery cards once the owner connects live social accounts.
 
 ### 4.2 Data
 

@@ -4,7 +4,7 @@
 # Steps v1.1 (STEP-CHANGES-v1.1.md)
 @mvp @den @DEN-GATE @UC-NEWS-22 @UC-NEWS-14 @UC-NEWS-16
 Feature: Human publish gate and dry-run by default on every channel
-  As the account owner (Ali)
+  As the account owner
   I want every channel to stay in dry-run until I enable it
   So that nothing is published on my accounts without my decision
 
